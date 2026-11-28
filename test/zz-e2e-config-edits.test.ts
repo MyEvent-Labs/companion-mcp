@@ -20,6 +20,7 @@ describeIfBuilt('config-edit tools end to end over stdio against built dist', ()
       path.join(dir, 'a.json'),
       JSON.stringify({
         buttons: [{ page: 1, row: 3, column: 7, label: 'Sacrificial', risk: 'low' }],
+        connections: ['conn1'],
         pages_create: true,
       }),
     );
@@ -60,6 +61,7 @@ describeIfBuilt('config-edit tools end to end over stdio against built dist', ()
         { op: 'add_action', connection_id: 'conn1', action_id: 'program', options: { input: 1 } },
       ],
       dry_run: false,
+      confirm: true,
     });
     expect(added.isError, textOf(added)).toBeFalsy();
     const entityId = (added.structuredContent as { results: { entityId: string }[] }).results[0]

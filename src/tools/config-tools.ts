@@ -13,12 +13,14 @@ import {
   MAX_PAGES_PER_CREATE,
   OPTION_KEY_RE,
   PAGE_NAME_MAX,
+  type ButtonSummary,
   type EntityLocation,
 } from '../companion-config.js';
 import { PAGE_MAX, PAGE_MIN } from '../companion-client.js';
 import type { AppContext } from '../context.js';
 import { guard, type ToolOutcome } from '../guard.js';
 import {
+  entityConnectionRefusal,
   evaluateConfigEdit,
   evaluatePageCreate,
   isConfigReadEnabled,
@@ -80,6 +82,15 @@ const operationSchema = z.discriminatedUnion('op', [
 ]);
 
 type Operation = z.infer<typeof operationSchema>;
+
+/** Connection id of a top-level action or feedback on a button snapshot. */
+function entityConnectionId(button: ButtonSummary, entityId: string): string | undefined {
+  const entities = [
+    ...button.feedbacks,
+    ...Object.values(button.steps).flatMap((sets) => Object.values(sets).flat()),
+  ];
+  return entities.find((e) => e.id === entityId)?.connectionId;
+}
 
 export function registerConfigTools(
   server: McpServer,
@@ -275,7 +286,7 @@ export function registerConfigTools(
     {
       title: 'Update button actions and feedbacks',
       description:
-        'Apply a list of operations, in order, to the button at an allowlisted page/row/column: add_action (to a step 1 action set), add_feedback, set_options on an existing entity, remove_entity. Call get_button first to learn entity ids. Find action and feedback definition ids in the connection module documentation. To change text or colours use set_button_style instead. Each operation runs once; a failure stops the list and reports what was done. remove_entity is destructive and makes the whole call need confirm: true. dry_run defaults to true.' +
+        'Apply a list of operations, in order, to the button at an allowlisted page/row/column: add_action (to a step 1 action set), add_feedback, set_options on an existing entity, remove_entity. Call get_button first to learn entity ids. Find action and feedback definition ids in the connection module documentation. To change text or colours use set_button_style instead. Each operation runs once; a failure stops the list and reports what was done. add_action, add_feedback and set_options only work for connections on the allowlist (Companion built-in "internal" actions are refused unless listed) and need confirm: true; remove_entity is destructive and also needs confirm: true. dry_run defaults to true.' +
         INTERNAL_API_NOTE,
       inputSchema: z
         .object({
@@ -294,7 +305,17 @@ export function registerConfigTools(
         const loc = { page, row, column };
         const key = locationKey(loc);
         const destructive = operations.some((o) => o.op === 'remove_entity');
-        const decision = evaluateConfigEdit(safety, loc, { confirm, destructive });
+        const entityEdit = operations.some((o) => o.op !== 'remove_entity');
+        // Connections of new entities are checked here; set_options targets are checked
+        // against the live button below, before any operation is sent.
+        const entityConnections = operations.flatMap((o) =>
+          o.op === 'add_action' || o.op === 'add_feedback' ? [o.connection_id] : [],
+        );
+        const decision = evaluateConfigEdit(safety, loc, {
+          confirm,
+          destructive,
+          ...(entityEdit ? { entityConnections } : {}),
+        });
         if (!decision.allowed) {
           return refused(decision.reason, { location: loc, reason: decision.reason }, dry_run);
         }
@@ -320,6 +341,23 @@ export function registerConfigTools(
                 data: { location: loc, dryRun: false, sent: false, found: false },
                 dryRun: false,
               };
+            }
+            for (const op of operations) {
+              if (op.op !== 'set_options') {
+                continue;
+              }
+              const connectionId = entityConnectionId(button, op.entity_id);
+              const refusal =
+                connectionId === undefined
+                  ? undefined
+                  : entityConnectionRefusal(ctx.allowlist, connectionId);
+              if (refusal !== undefined) {
+                return refused(
+                  `entity ${op.entity_id}: ${refusal}`,
+                  { location: loc, sent: false, reason: refusal },
+                  false,
+                );
+              }
             }
             const results: Record<string, unknown>[] = [];
             for (const op of operations) {

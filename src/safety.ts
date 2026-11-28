@@ -229,14 +229,42 @@ export type PagesDecision =
   | { readonly allowed: true; readonly auth: WriteAuthorisation }
   | { readonly allowed: false; readonly reason: string };
 
+/** Connection id Companion uses for its built-in actions (press other buttons, pages, ...). */
+export const INTERNAL_CONNECTION_ID = 'internal';
+
+/**
+ * Whether actions or feedbacks from a connection may be placed on (or edited on) a button
+ * through the config-edit tools. Uses the same `connections` allowlist as connection_action,
+ * so a connection the operator has not listed can never be reached by editing a button and
+ * then pressing it. Companion's built-in `internal` connection (which can press other
+ * buttons) is refused unless it is listed explicitly. Returns a refusal reason, or undefined.
+ */
+export function entityConnectionRefusal(allowlist: Allowlist, id: string): string | undefined {
+  if (!CONNECTION_ID_RE.test(id)) {
+    return 'connection id is invalid';
+  }
+  if (!isConnectionAllowed(allowlist, id)) {
+    return id === INTERNAL_CONNECTION_ID
+      ? `connection "${id}" (Companion built-in actions, which can press other buttons) is not on the allowlist`
+      : `connection "${id}" is not on the allowlist`;
+  }
+  return undefined;
+}
+
 /**
  * Config edit on a button location. Same allowlist and risk rules as a press, plus the
  * config-edit flag. Destructive edits (delete, remove entity) always require confirm.
+ * Entity edits (add or change actions and feedbacks) pass `entityConnections`: every listed
+ * connection must be on the allowlist, and the edit is high risk so it always needs confirm.
  */
 export function evaluateConfigEdit(
   ctx: SafetyContext,
   loc: ButtonLocation,
-  opts: { readonly confirm: boolean; readonly destructive: boolean },
+  opts: {
+    readonly confirm: boolean;
+    readonly destructive: boolean;
+    readonly entityConnections?: readonly string[];
+  },
 ): PressDecision {
   const entry = getButtonEntry(ctx.allowlist, loc);
   if (entry === undefined) {
@@ -245,13 +273,21 @@ export function evaluateConfigEdit(
   if (!isConfigEditEnabled(ctx)) {
     return { allowed: false, reason: CONFIG_EDITS_DISABLED };
   }
-  if ((entry.risk === 'high' || opts.destructive) && !opts.confirm) {
-    return {
-      allowed: false,
-      reason: opts.destructive
-        ? `destructive edit of "${entry.label}" requires confirm: true`
-        : `button "${entry.label}" is high risk and requires confirm: true`,
-    };
+  for (const id of opts.entityConnections ?? []) {
+    const refusal = entityConnectionRefusal(ctx.allowlist, id);
+    if (refusal !== undefined) {
+      return { allowed: false, reason: refusal };
+    }
+  }
+  const entityEdit = opts.entityConnections !== undefined;
+  if ((entry.risk === 'high' || opts.destructive || entityEdit) && !opts.confirm) {
+    let reason = `button "${entry.label}" is high risk and requires confirm: true`;
+    if (opts.destructive) {
+      reason = `destructive edit of "${entry.label}" requires confirm: true`;
+    } else if (entityEdit) {
+      reason = `editing actions or feedbacks on "${entry.label}" is high risk and requires confirm: true`;
+    }
+    return { allowed: false, reason };
   }
   return {
     allowed: true,
