@@ -8,12 +8,12 @@ import {
   DEFAULT_STEP_ID,
   DEFINITION_ID_RE,
   ENTITY_ID_RE,
+  findEntity,
   locateEntity,
   MAX_OPTIONS,
   MAX_PAGES_PER_CREATE,
   OPTION_KEY_RE,
   PAGE_NAME_MAX,
-  type ButtonSummary,
   type EntityLocation,
 } from '../companion-config.js';
 import { PAGE_MAX, PAGE_MIN } from '../companion-client.js';
@@ -82,15 +82,6 @@ const operationSchema = z.discriminatedUnion('op', [
 ]);
 
 type Operation = z.infer<typeof operationSchema>;
-
-/** Connection id of a top-level action or feedback on a button snapshot. */
-function entityConnectionId(button: ButtonSummary, entityId: string): string | undefined {
-  const entities = [
-    ...button.feedbacks,
-    ...Object.values(button.steps).flatMap((sets) => Object.values(sets).flat()),
-  ];
-  return entities.find((e) => e.id === entityId)?.connectionId;
-}
 
 export function registerConfigTools(
   server: McpServer,
@@ -346,11 +337,13 @@ export function registerConfigTools(
               if (op.op !== 'set_options') {
                 continue;
               }
-              const connectionId = entityConnectionId(button, op.entity_id);
+              // Fail closed: an entity that cannot be found (at any nesting depth) cannot be
+              // checked against the allowlist, so it is refused rather than edited.
+              const found = findEntity(button, op.entity_id);
               const refusal =
-                connectionId === undefined
-                  ? undefined
-                  : entityConnectionRefusal(ctx.allowlist, connectionId);
+                found === undefined
+                  ? 'entity not found on this button'
+                  : entityConnectionRefusal(ctx.allowlist, found.entity.connectionId);
               if (refusal !== undefined) {
                 return refused(
                   `entity ${op.entity_id}: ${refusal}`,

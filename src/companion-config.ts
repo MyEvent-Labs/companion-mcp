@@ -30,6 +30,8 @@ export const CONTROL_ID_RE = /^[A-Za-z0-9_:-]{1,64}$/;
 export const DEFINITION_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const OPTION_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 export const MAX_OPTIONS = 20;
+/** Deepest nesting of child entities (action groups, logic feedbacks) that is accepted. */
+export const MAX_ENTITY_DEPTH = 8;
 
 export type EntityKind = 'action' | 'feedback';
 export type ActionSetId = 'down' | 'up' | 'rotate_left' | 'rotate_right';
@@ -55,7 +57,7 @@ const entitySchema = z.object({
   options: z.record(z.string(), z.unknown()).optional(),
   disabled: z.boolean().optional(),
   headline: z.string().max(256).optional(),
-  children: z.record(z.string(), z.array(z.unknown())).optional(),
+  children: z.record(z.string(), z.array(z.unknown()).max(500)).optional(),
 });
 
 export type Entity = z.infer<typeof entitySchema>;
@@ -96,9 +98,27 @@ export interface EntitySummary {
   readonly options: Readonly<Record<string, unknown>>;
   readonly disabled: boolean;
   readonly headline?: string;
+  /** Child entities (for example the actions inside an action group), by child group id. */
+  readonly children?: Readonly<Record<string, readonly EntitySummary[]>>;
 }
 
-function summariseEntity(e: Entity): EntitySummary {
+function summariseEntity(e: Entity, depth = 0): EntitySummary {
+  let children: Record<string, EntitySummary[]> | undefined;
+  if (e.children !== undefined) {
+    if (depth >= MAX_ENTITY_DEPTH) {
+      throw new CompanionError('malformed', 'Companion entities are nested too deeply');
+    }
+    children = {};
+    for (const [groupId, list] of Object.entries(e.children)) {
+      children[groupId] = list.map((child) => {
+        const parsed = entitySchema.safeParse(child);
+        if (!parsed.success) {
+          throw new CompanionError('malformed', 'Companion child entity had an unexpected shape');
+        }
+        return summariseEntity(parsed.data, depth + 1);
+      });
+    }
+  }
   return {
     id: e.id,
     kind: e.type,
@@ -107,6 +127,7 @@ function summariseEntity(e: Entity): EntitySummary {
     options: e.options ?? {},
     disabled: e.disabled ?? false,
     ...(e.headline === undefined ? {} : { headline: e.headline }),
+    ...(children === undefined ? {} : { children }),
   };
 }
 
@@ -208,14 +229,14 @@ export class CompanionConfigClient {
     for (const [stepId, step] of Object.entries(cfg.steps ?? {})) {
       const sets: Record<string, EntitySummary[]> = {};
       for (const [setId, entities] of Object.entries(step.action_sets ?? {})) {
-        sets[setId] = (entities ?? []).map(summariseEntity);
+        sets[setId] = (entities ?? []).map((e) => summariseEntity(e));
       }
       steps[stepId] = sets;
     }
     return {
       controlId,
       type: cfg.type,
-      feedbacks: (cfg.feedbacks ?? []).map(summariseEntity),
+      feedbacks: (cfg.feedbacks ?? []).map((e) => summariseEntity(e)),
       steps,
       options: cfg.options ?? {},
     };
@@ -335,24 +356,53 @@ export class CompanionConfigClient {
   }
 }
 
-/** Find where an entity lives on a button, from a snapshot. */
-export function locateEntity(button: ButtonSummary, entityId: string): EntityLocation | undefined {
-  if (button.feedbacks.some((f) => f.id === entityId)) {
-    return 'feedbacks';
-  }
-  for (const [stepId, sets] of Object.entries(button.steps)) {
-    for (const [setId, entities] of Object.entries(sets)) {
-      if (entities.some((e) => e.id === entityId)) {
-        if (
-          setId === 'down' ||
-          setId === 'up' ||
-          setId === 'rotate_left' ||
-          setId === 'rotate_right'
-        ) {
-          return { stepId, setId };
-        }
+function findInList(
+  entities: readonly EntitySummary[],
+  entityId: string,
+): EntitySummary | undefined {
+  for (const e of entities) {
+    if (e.id === entityId) {
+      return e;
+    }
+    for (const list of Object.values(e.children ?? {})) {
+      const found = findInList(list, entityId);
+      if (found !== undefined) {
+        return found;
       }
     }
   }
   return undefined;
+}
+
+function isActionSetId(setId: string): setId is ActionSetId {
+  return setId === 'down' || setId === 'up' || setId === 'rotate_left' || setId === 'rotate_right';
+}
+
+/**
+ * Find an entity on a button snapshot, searching child entities too. Returns the entity and
+ * the top-level list it lives in (Companion addresses nested entities by that list plus the
+ * entity id), or undefined if it is not on the button.
+ */
+export function findEntity(
+  button: ButtonSummary,
+  entityId: string,
+): { readonly entity: EntitySummary; readonly location: EntityLocation } | undefined {
+  const feedback = findInList(button.feedbacks, entityId);
+  if (feedback !== undefined) {
+    return { entity: feedback, location: 'feedbacks' };
+  }
+  for (const [stepId, sets] of Object.entries(button.steps)) {
+    for (const [setId, entities] of Object.entries(sets)) {
+      const entity = findInList(entities, entityId);
+      if (entity !== undefined && isActionSetId(setId)) {
+        return { entity, location: { stepId, setId } };
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Find where an entity lives on a button, from a snapshot. */
+export function locateEntity(button: ButtonSummary, entityId: string): EntityLocation | undefined {
+  return findEntity(button, entityId)?.location;
 }

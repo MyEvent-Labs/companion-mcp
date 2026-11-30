@@ -232,10 +232,9 @@ describe('update_button', () => {
       dry_run: false,
       confirm: true,
     });
-    expect(r2text(unknown)).toMatch(/0 of 1/);
-    expect(unknown.structuredContent).toMatchObject({
-      results: [{ ok: false, error: /not found/ }],
-    });
+    expect(unknown.isError).toBe(true);
+    expect(r2text(unknown)).toMatch(/entity ghost: entity not found on this button/);
+    expect(mutations()).toEqual([]);
     const bad = await h.call('update_button', {
       ...low,
       operations: [{ op: 'explode' }],
@@ -347,6 +346,132 @@ describe('update_button', () => {
     expect(textOf(r)).toMatch(/entity entInternal: connection "internal".*not on the allowlist/);
     expect(mutations()).toEqual([]);
     expect(trpc.controls.get('ctl1')?.steps['0']?.action_sets.down).toHaveLength(1);
+  });
+  describe('nested entities', () => {
+    const group = () => ({
+      id: 'entGroup',
+      type: 'action' as const,
+      connectionId: 'conn1',
+      definitionId: 'action_group',
+      options: {},
+      children: {
+        default: [
+          {
+            id: 'entMid',
+            type: 'action' as const,
+            connectionId: 'conn1',
+            definitionId: 'action_group',
+            options: {},
+            children: {
+              default: [
+                {
+                  id: 'entNested',
+                  type: 'action' as const,
+                  connectionId: 'internal',
+                  definitionId: 'button_pressrelease',
+                  options: {},
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    const nested = () =>
+      trpc.controls.get('ctl1')?.steps['0']?.action_sets.down?.[0]?.children?.default?.[0]?.children
+        ?.default?.[0];
+    const setNested = {
+      ...low,
+      operations: [
+        { op: 'set_options', entity_id: 'entNested', options: { location_text: '1/3/7' } },
+      ],
+      dry_run: false,
+      confirm: true,
+    };
+    beforeEach(() => {
+      trpc.controls.get('ctl1')?.steps['0']?.action_sets.down?.push(group());
+    });
+    it('get_button shows child entities', async () => {
+      const r = await h.call('get_button', low);
+      expect(r.structuredContent).toMatchObject({
+        steps: {
+          '0': {
+            down: [
+              {
+                id: 'entGroup',
+                children: {
+                  default: [{ id: 'entMid', children: { default: [{ id: 'entNested' }] } }],
+                },
+              },
+            ],
+          },
+        },
+      });
+    });
+    it('accepts many top-level entities that have children', async () => {
+      const down = trpc.controls.get('ctl1')?.steps['0']?.action_sets.down;
+      for (let n = 0; n < 12; n++) {
+        down?.push({ ...group(), id: `entMany${String(n)}` });
+      }
+      const r = await h.call('get_button', low);
+      expect(r.isError, textOf(r)).toBeFalsy();
+    });
+    it('refuses set_options on a nested entity of an unlisted connection', async () => {
+      const r = await h.call('update_button', setNested);
+      expect(r.isError).toBe(true);
+      expect(textOf(r)).toMatch(/entity entNested: connection "internal".*not on the allowlist/);
+      expect(mutations()).toEqual([]);
+      expect(nested()?.options).toEqual({});
+    });
+    it('allows set_options on a nested entity of a listed connection', async () => {
+      await h.close();
+      h = await startHarness(http, {
+        allowWrites: true,
+        allowConfigEdits: true,
+        trpc,
+        allowlist: { ...editAllowlist, connections: ['conn1', 'internal'] },
+      });
+      const r = await h.call('update_button', setNested);
+      expect(r.isError, textOf(r)).toBeFalsy();
+      expect(textOf(r)).toMatch(/1 of 1 operations applied/);
+      expect(trpc.calls.find((c) => c.path === 'controls.entities.setOption')?.input).toMatchObject(
+        { entityLocation: { stepId: '0', setId: 'down' }, entityId: 'entNested' },
+      );
+      expect(nested()?.options).toEqual({ location_text: '1/3/7' });
+    });
+    it('refuses an entity id that is not on the button at any depth', async () => {
+      const r = await h.call('update_button', {
+        ...setNested,
+        operations: [
+          { op: 'add_action', connection_id: 'conn1', action_id: 'program' },
+          { op: 'set_options', entity_id: 'entMissing', options: { a: 1 } },
+        ],
+      });
+      expect(r.isError).toBe(true);
+      expect(textOf(r)).toMatch(/entity entMissing: entity not found on this button/);
+      expect(mutations()).toEqual([]);
+    });
+    it('fails closed on a malformed or too deeply nested child entity', async () => {
+      const down = trpc.controls.get('ctl1')?.steps['0']?.action_sets.down;
+      const bad = { ...group(), children: { default: [{ id: 'x' }] } };
+      down?.splice(0, down.length, bad as unknown as ReturnType<typeof group>);
+      const malformed = await h.call('get_button', low);
+      expect(malformed.isError).toBe(true);
+      expect(textOf(malformed)).toMatch(/unexpected shape/);
+
+      let deep: ReturnType<typeof group> = group();
+      for (let n = 0; n < 10; n++) {
+        deep = {
+          ...group(),
+          id: `entDeep${String(n)}`,
+          children: { default: [deep] },
+        };
+      }
+      down?.splice(0, down.length, deep);
+      const tooDeep = await h.call('get_button', low);
+      expect(tooDeep.isError).toBe(true);
+      expect(textOf(tooDeep)).toMatch(/nested too deeply/);
+    });
   });
 });
 
