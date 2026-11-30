@@ -88,16 +88,16 @@ Add only buttons that really exist. Open each one in the Companion button editor
 }
 ```
 
-| Field                     | Meaning                                                                                                      |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `buttons[].page`          | Page number, 1 to 99                                                                                         |
-| `buttons[].row`, `column` | 0-based grid position as shown in the button editor, 0 to 31                                                 |
-| `buttons[].label`         | Your description. Shown to the AI and written to the log                                                     |
-| `buttons[].risk`          | `low`: acts on `dry_run: false`. `high`: also needs `confirm: true`                                          |
-| `variables`               | Custom variable names the AI may set. Empty or missing forbids all                                           |
-| `connections`             | Connection ids (from `list_connections`) the AI may restart, enable or disable. Always needs `confirm: true` |
-| `surfaces_rescan`         | `true` allows `rescan_surfaces`. Default `false`                                                             |
-| `pages_create`            | `true` allows `create_page`. Default `false`                                                                 |
+| Field                     | Meaning                                                                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `buttons[].page`          | Page number, 1 to 99                                                                                                                 |
+| `buttons[].row`, `column` | 0-based grid position as shown in the button editor, 0 to 31                                                                         |
+| `buttons[].label`         | Your description. Shown to the AI and written to the log                                                                             |
+| `buttons[].risk`          | `low`: acts on `dry_run: false`. `high`: also needs `confirm: true`                                                                  |
+| `variables`               | Custom variable names the AI may set. Empty or missing forbids all                                                                   |
+| `connections`             | Connection ids (from `list_connections`) the AI may restart, enable or disable, or use in config edits. Always needs `confirm: true` |
+| `surfaces_rescan`         | `true` allows `rescan_surfaces`. Default `false`                                                                                     |
+| `pages_create`            | `true` allows `create_page`. Default `false`                                                                                         |
 
 Rules: no duplicates, no unknown keys, names use letters, digits, `_` and `-`. A missing or invalid file stops the server with a clear message.
 
@@ -217,13 +217,13 @@ This covers every command in Companion's documented HTTP API. Commands that exis
 
 Five more tools edit Companion's configuration instead of pressing things. They need **both** `COMPANION_ALLOW_WRITES=true` and `COMPANION_ALLOW_CONFIG_EDITS=true`.
 
-| Tool            | What it does                                                                                                            |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `get_button`    | Read a button's control id, type, feedbacks and actions with entity ids and options                                     |
-| `create_button` | Create an empty button at an allowlisted slot. Replaces anything there, so needs `confirm: true`                        |
-| `delete_button` | Delete the button at an allowlisted slot. Needs `confirm: true`                                                         |
-| `update_button` | Apply operations in order: `add_action`, `add_feedback`, `set_options`, `remove_entity`. Removing needs `confirm: true` |
-| `create_page`   | Insert empty pages at a position. Needs `"pages_create": true` and `confirm: true`                                      |
+| Tool            | What it does                                                                                                                                 |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get_button`    | Read a button's control id, type, feedbacks and actions with entity ids and options                                                          |
+| `create_button` | Create an empty button at an allowlisted slot. Replaces anything there, so needs `confirm: true`                                             |
+| `delete_button` | Delete the button at an allowlisted slot. Needs `confirm: true`                                                                              |
+| `update_button` | Apply operations in order: `add_action`, `add_feedback`, `set_options`, `remove_entity`. Allowlisted connections only. Needs `confirm: true` |
+| `create_page`   | Insert empty pages at a position. Needs `"pages_create": true` and `confirm: true`                                                           |
 
 **Why experimental.** Companion's HTTP API cannot do any of this, so these use the internal admin API that Companion's own web UI uses. It is undocumented and unauthenticated. The calls here were taken from the Companion 5.0.7 source and tested against a mock, not a live instance. Every response is validated, so if a Companion update changes the internal API the tools fail with "unexpected shape" rather than doing something odd. Verify them once on a test Companion (script below) before trusting them, and keep config edits off on show days.
 
@@ -231,18 +231,19 @@ Tips:
 
 - Call `get_button` first so you know existing entity ids.
 - Action and feedback ids (for example `program`, `tally`) come from the connection module. `list_connections` gives the connection id.
+- `add_action`, `add_feedback` and `set_options` only work for connections in the allowlist `connections`, the same list `connection_action` uses. Companion's built-in `internal` connection is refused unless you list it. Do not list it: its actions can press any button, including ones not on the allowlist.
 - New actions go to step 1, action set `down`, unless you pass `set: "up" | "rotate_left" | "rotate_right"`.
 - `update_button` does not change text or colours. Use `set_button_style`.
 - Inserting a page renumbers the pages after it. Review the allowlist afterwards.
 
-**Verify once on a test instance.** Put a `low` entry at a slot you can sacrifice (say page 1, row 3, column 7) and `"pages_create": true` in the allowlist, start with both flags `true`, then:
+**Verify once on a test instance.** Put a `low` entry at a slot you can sacrifice (say page 1, row 3, column 7) and `"pages_create": true` and a test connection id in `connections` in the allowlist, start with both flags `true`, then:
 
 | Step | Do                                                                                       | Expect                                                                        |
 | ---- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | 1    | `ping`                                                                                   | `Config edits ENABLED`                                                        |
 | 2    | `get_button` on an empty slot, then on a real button                                     | `found: false`, then the button's control id and entities matching the editor |
 | 3    | `create_button` at the sacrificial slot, `dry_run: false, confirm: true`                 | New empty button appears in the editor                                        |
-| 4    | `update_button` with one `add_action` for a connection you have                          | Action appears on the button's Down step. `get_button` shows its entity id    |
+| 4    | `update_button` with one `add_action` for an allowlisted connection, `confirm: true`     | Action appears on the button's Down step. `get_button` shows its entity id    |
 | 5    | `update_button` with `set_options` on that id, then `remove_entity` with `confirm: true` | Option changes, then the action disappears                                    |
 | 6    | `set_button_style` text `TEST`                                                           | Text changes                                                                  |
 | 7    | `delete_button`, `confirm: true`                                                         | Slot is empty                                                                 |

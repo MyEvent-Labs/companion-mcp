@@ -12,6 +12,23 @@ interface Entity {
   connectionId: string;
   definitionId: string;
   options: Record<string, unknown>;
+  children?: Record<string, Entity[]>;
+}
+
+/** Find an entity in a list or any of its children, like Companion's findById. */
+function findById(list: readonly Entity[], id: unknown): Entity | undefined {
+  for (const e of list) {
+    if (e.id === id) {
+      return e;
+    }
+    for (const children of Object.values(e.children ?? {})) {
+      const found = findById(children, id);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+  }
+  return undefined;
 }
 
 interface Control {
@@ -253,7 +270,7 @@ export class MockTrpc {
       case 'controls.entities.setOption': {
         const c = this.controls.get(String(i.controlId));
         const list = c === undefined ? undefined : this.#entityList(c, i.entityLocation);
-        const e = list?.find((x) => x.id === i.entityId);
+        const e = list === undefined ? undefined : findById(list, i.entityId);
         if (e === undefined) {
           return false;
         }

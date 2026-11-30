@@ -6,6 +6,8 @@ import { WriteAuthorisation } from '../src/authorisation.js';
 import {
   AllowlistError,
   WriteLimiter,
+  entityConnectionRefusal,
+  evaluateConfigEdit,
   evaluateConnectionAction,
   evaluateSurfacesRescan,
   isConnectionAllowed,
@@ -197,6 +199,55 @@ describe('evaluateConnectionAction', () => {
     expect(d.allowed && d.auth.coversConnection('other')).toBe(false);
     expect(d.allowed && d.auth.coversSurfaces()).toBe(false);
     expect(d.allowed && d.auth.coversButton({ page: 1, row: 0, column: 0 })).toBe(false);
+  });
+});
+
+describe('evaluateConfigEdit entity connections', () => {
+  const on = { allowWrites: true, allowConfigEdits: true, allowlist: testAllowlist };
+  const low = { page: 1, row: 0, column: 0 };
+  const reason = (d: ReturnType<typeof evaluateConfigEdit>): string => (d.allowed ? '' : d.reason);
+  it('refuses connections not on the allowlist, and internal unless listed', () => {
+    const opts = { confirm: true, destructive: false };
+    expect(reason(evaluateConfigEdit(on, low, { ...opts, entityConnections: ['zzz'] }))).toMatch(
+      /connection "zzz" is not on the allowlist/,
+    );
+    expect(
+      reason(evaluateConfigEdit(on, low, { ...opts, entityConnections: ['abc', 'internal'] })),
+    ).toMatch(/connection "internal" \(Companion built-in actions/);
+    expect(entityConnectionRefusal(testAllowlist, 'bad id')).toMatch(/invalid/);
+    expect(entityConnectionRefusal(testAllowlist, 'abc')).toBeUndefined();
+    const listed = { ...on, allowlist: { ...testAllowlist, connections: ['internal'] } };
+    expect(
+      evaluateConfigEdit(listed, low, { ...opts, entityConnections: ['internal'] }).allowed,
+    ).toBe(true);
+  });
+  it('entity edits need confirm on a low-risk button; plain low-risk edits do not', () => {
+    const d = evaluateConfigEdit(on, low, {
+      confirm: false,
+      destructive: false,
+      entityConnections: ['abc'],
+    });
+    expect(reason(d)).toMatch(/editing actions or feedbacks on "Cam 1" is high risk/);
+    expect(
+      evaluateConfigEdit(on, low, { confirm: false, destructive: false, entityConnections: [] })
+        .allowed,
+    ).toBe(false);
+    expect(evaluateConfigEdit(on, low, { confirm: false, destructive: false }).allowed).toBe(true);
+    const ok = evaluateConfigEdit(on, low, {
+      confirm: true,
+      destructive: false,
+      entityConnections: ['abc'],
+    });
+    expect(ok.allowed && ok.auth.coversButton(low)).toBe(true);
+  });
+  it('checks the button allowlist and flags before connections', () => {
+    const opts = { confirm: true, destructive: false, entityConnections: ['zzz'] };
+    expect(reason(evaluateConfigEdit(on, { page: 2, row: 0, column: 0 }, opts))).toMatch(
+      /not on the allowlist/,
+    );
+    expect(reason(evaluateConfigEdit({ ...on, allowConfigEdits: false }, low, opts))).toMatch(
+      /config edits are disabled/,
+    );
   });
 });
 
